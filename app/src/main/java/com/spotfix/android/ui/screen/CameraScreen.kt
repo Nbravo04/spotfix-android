@@ -1,91 +1,103 @@
-// CameraScreen.kt
 package com.spotfix.android.ui.screen
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
-import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import android.graphics.Paint
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.text.style.TextAlign
-import com.spotfix.android.model.Detection
-import com.spotfix.android.utils.EfficientDetDetector
-import com.spotfix.android.utils.SpotFixAnalyzer
 import com.spotfix.android.utils.uriToBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executor
+import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 @Composable
 fun CameraScreen(
-    onCapture: (Bitmap, List<Detection>) -> Unit
+    onPhotoReady: (Bitmap) -> Unit,
+    onBrowseRepairs: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    var detections by remember { mutableStateOf<List<Detection>>(emptyList()) }
-    var imageWidth by remember { mutableStateOf(640f) }
-    var imageHeight by remember { mutableStateOf(480f) }
     var isCapturing by remember { mutableStateOf(false) }
-
-    // Camera permission state
+    var cameraError by remember { mutableStateOf<String?>(null) }
     var hasCameraPermission by remember {
         mutableStateOf(
-            context.checkSelfPermission(Manifest.permission.CAMERA) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
         )
     }
 
-    // Camera permission launcher
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasCameraPermission = isGranted
         if (!isGranted) {
-            Toast.makeText(context, "Camera permission is required", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Camera permission is required to take photos", Toast.LENGTH_SHORT).show()
         }
     }
 
-    val imageCapture = remember { ImageCapture.Builder().build() }
-    val detector = remember { EfficientDetDetector(context) }
-
-    // Gallery picker launcher
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -94,13 +106,8 @@ fun CameraScreen(
                 try {
                     val bitmap = withContext(Dispatchers.IO) {
                         context.uriToBitmap(it)
-                    } ?: throw Exception("Failed to load image")
-
-                    val capturedDetections = withContext(Dispatchers.Default) {
-                        detector.detect(bitmap)
-                    }
-
-                    onCapture(bitmap, capturedDetections)
+                    } ?: throw IllegalStateException("Failed to load image")
+                    onPhotoReady(bitmap)
                 } catch (e: Exception) {
                     Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
@@ -108,181 +115,84 @@ fun CameraScreen(
         }
     }
 
-    // Permission launcher for gallery access
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            photoPickerLauncher.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-            )
-        } else {
-            Toast.makeText(context, "Permission required to access gallery", Toast.LENGTH_SHORT).show()
+    val imageCapture = remember {
+        ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+    }
+    val previewView = remember {
+        PreviewView(context).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
 
-    val previewView = remember { PreviewView(context).apply {
-        implementationMode = PreviewView.ImplementationMode.PERFORMANCE
-        scaleType = PreviewView.ScaleType.FILL_CENTER
-    } }
-
-    // Show permission request UI if camera permission not granted
     if (!hasCameraPermission) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.Center
-        ) {
-            Card(
-                modifier = Modifier
-                    .padding(32.dp)
-                    .fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(32.dp)
-                        .fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    // House icon
-                    Icon(
-                        imageVector = Icons.Default.Home,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+        CameraPermissionScreen(
+            onGrantPermission = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+            onPickGallery = {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onBrowseRepairs = onBrowseRepairs
+        )
+        return
+    }
 
-                    // Title
-                    Text(
-                        text = "Camera Access Required",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-
-                    // Description
-                    Text(
-                        text = "SpotFix needs camera access to detect objects in real-time and help you diagnose home repair issues.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Grant permission button
-                    Button(
-                        onClick = {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            text = "Grant Camera Permission",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
+    DisposableEffect(lifecycleOwner, previewView) {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        val executor = ContextCompat.getMainExecutor(context)
+        var cameraProvider: ProcessCameraProvider? = null
+        val listener = Runnable {
+            try {
+                val provider = cameraProviderFuture.get()
+                cameraProvider = provider
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
                 }
+                provider.unbindAll()
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    preview,
+                    imageCapture
+                )
+                cameraError = null
+            } catch (e: Exception) {
+                cameraError = e.message ?: "Unable to start the camera"
             }
         }
-        return@CameraScreen
+        cameraProviderFuture.addListener(listener, executor)
+
+        onDispose {
+            try {
+                cameraProvider?.unbindAll()
+            } catch (_: Exception) {
+                // Camera may already be released with the lifecycle.
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = { previewView },
-            modifier = Modifier.fillMaxSize(),
-            update = { view ->
-                val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-                cameraProviderFuture.addListener({
-                    val cameraProvider = cameraProviderFuture.get()
-                    val preview = Preview.Builder().build().also {
-                        it.setSurfaceProvider(view.surfaceProvider)
-                    }
-                    val imageAnalysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                        .also {
-                            it.setAnalyzer(
-                                ContextCompat.getMainExecutor(context),
-                                SpotFixAnalyzer(context) { results, width, height ->
-                                    detections = results
-                                    imageWidth = width.toFloat()
-                                    imageHeight = height.toFloat()
-                                }
-                            )
-                        }
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        preview,
-                        imageAnalysis,
-                        imageCapture
-                    )
-                }, ContextCompat.getMainExecutor(context))
-            }
+            modifier = Modifier.fillMaxSize()
         )
 
-        // Draw bounding boxes
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            detections.forEach { detection ->
-                val box = detection.boundingBox
-
-                // Scale from image coordinates to canvas coordinates
-                val scaleX = size.width / imageWidth
-                val scaleY = size.height / imageHeight
-
-                val left = box.left * scaleX
-                val top = box.top * scaleY
-                val width = box.width() * scaleX
-                val height = box.height() * scaleY
-
-                drawRect(
-                    color = Color.Green,
-                    topLeft = Offset(left, top),
-                    size = Size(width, height),
-                    style = Stroke(8f)
-                )
-
-                drawContext.canvas.nativeCanvas.drawText(
-                    "${detection.label} ${(detection.score * 100).toInt()}%",
-                    left + 16f,
-                    top + 48f,
-                    Paint().apply {
-                        color = android.graphics.Color.GREEN
-                        textSize = 48f
-                        isAntiAlias = true
-                    }
-                )
-            }
-        }
-
-        // UI Overlay
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(24.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar with title
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
                 )
             ) {
                 Text(
-                    text = "SpotFix · Live Detection",
+                    text = "SpotFix · Capture the issue",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
@@ -291,155 +201,212 @@ fun CameraScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Bottom section with SNAP button
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                // Detections counter
-                if (detections.isNotEmpty()) {
+                cameraError?.let { message ->
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.9f)
-                        )
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ),
+                        modifier = Modifier.padding(bottom = 16.dp)
                     ) {
                         Text(
-                            text = "${detections.size} object${if (detections.size != 1) "s" else ""} detected",
+                            text = message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
                 }
 
-                // Big circular SNAP button
-                FilledIconButton(
-                    onClick = {
-                        if (!isCapturing) {
-                            isCapturing = true
-                            scope.launch {
-                                try {
-                                    val bitmap = withContext(Dispatchers.IO) {
-                                        // Capture high-res frame from ImageCapture
-                                        imageCapture.takePicture(ContextCompat.getMainExecutor(context))
-                                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledIconButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.size(56.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoLibrary,
+                            contentDescription = "Pick from gallery",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
 
-                                    // Run detection on captured bitmap
-                                    val capturedDetections = withContext(Dispatchers.Default) {
-                                        detector.detect(bitmap)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        FilledIconButton(
+                            onClick = {
+                                if (!isCapturing) {
+                                    isCapturing = true
+                                    scope.launch {
+                                        try {
+                                            val bitmap = imageCapture.takePicture(
+                                                ContextCompat.getMainExecutor(context)
+                                            )
+                                            onPhotoReady(bitmap)
+                                        } catch (e: Exception) {
+                                            Toast.makeText(
+                                                context,
+                                                "Capture failed: ${e.message}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } finally {
+                                            isCapturing = false
+                                        }
                                     }
-
-                                    // Navigate to result screen
-                                    onCapture(bitmap, capturedDetections)
-                                } catch (e: Exception) {
-                                    e.printStackTrace()
-                                } finally {
-                                    isCapturing = false
                                 }
+                            },
+                            enabled = !isCapturing,
+                            modifier = Modifier
+                                .size(80.dp)
+                                .border(4.dp, Color.White, CircleShape),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                            )
+                        ) {
+                            if (isCapturing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(32.dp),
+                                    color = Color.White,
+                                    strokeWidth = 3.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Camera,
+                                    contentDescription = "Capture",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(40.dp)
+                                )
                             }
                         }
-                    },
-                    enabled = !isCapturing && detections.isNotEmpty(),
-                    modifier = Modifier
-                        .size(80.dp)
-                        .border(4.dp, Color.White, CircleShape),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-                    )
-                ) {
-                    if (isCapturing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(32.dp),
-                            color = Color.White,
-                            strokeWidth = 3.dp
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Text(
+                            text = "SNAP",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
                         )
-                    } else {
+                    }
+
+                    FilledIconButton(
+                        onClick = onBrowseRepairs,
+                        modifier = Modifier.size(56.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        )
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.Camera,
-                            contentDescription = "Capture",
-                            tint = Color.White,
-                            modifier = Modifier.size(40.dp)
+                            imageVector = Icons.Default.Build,
+                            contentDescription = "Browse repairs",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = if (detections.isEmpty()) "Point at object" else "SNAP",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (detections.isEmpty()) Color.White.copy(alpha = 0.5f) else Color.White
-                )
             }
-        }
-
-        // Bottom-left gallery button
-        FloatingActionButton(
-            onClick = {
-                val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) ==
-                        android.content.pm.PackageManager.PERMISSION_GRANTED
-                } else {
-                    context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                        android.content.pm.PackageManager.PERMISSION_GRANTED
-                }
-
-                if (hasPermission) {
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                } else {
-                    permissionLauncher.launch(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            Manifest.permission.READ_MEDIA_IMAGES
-                        } else {
-                            Manifest.permission.READ_EXTERNAL_STORAGE
-                        }
-                    )
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(16.dp),
-            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-        ) {
-            Icon(
-                imageVector = Icons.Default.PhotoLibrary,
-                contentDescription = "Pick from gallery",
-                modifier = Modifier.size(28.dp)
-            )
         }
     }
 }
 
-/**
- * Extension to capture image from ImageCapture
- */
-private suspend fun ImageCapture.takePicture(executor: java.util.concurrent.Executor): Bitmap {
-    return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+@Composable
+private fun CameraPermissionScreen(
+    onGrantPermission: () -> Unit,
+    onPickGallery: () -> Unit,
+    onBrowseRepairs: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier
+                .padding(32.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(32.dp)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Home,
+                    contentDescription = null,
+                    modifier = Modifier.size(64.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Camera Access Required",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "SpotFix uses the camera to photograph a home-repair issue. You can also import a photo or browse repair guides without the camera.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = onGrantPermission,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "Grant Camera Permission",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                TextButton(onClick = onPickGallery) {
+                    Text("Import a photo instead")
+                }
+                TextButton(onClick = onBrowseRepairs) {
+                    Text("Browse repair guides")
+                }
+            }
+        }
+    }
+}
+
+private suspend fun ImageCapture.takePicture(executor: Executor): Bitmap {
+    return suspendCancellableCoroutine { continuation ->
         takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
-            override fun onCaptureSuccess(image: androidx.camera.core.ImageProxy) {
+            override fun onCaptureSuccess(image: ImageProxy) {
                 try {
                     val rotationDegrees = image.imageInfo.rotationDegrees
-
-                    // Convert ImageProxy to Bitmap (handles JPEG format from ImageCapture)
                     val buffer = image.planes[0].buffer
-                    buffer.rewind() // Important: rewind buffer before reading
+                    buffer.rewind()
                     val bytes = ByteArray(buffer.remaining())
                     buffer.get(bytes)
-                    val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: throw IllegalStateException("Failed to decode image")
 
-                    if (bitmap == null) {
-                        continuation.resumeWithException(Exception("Failed to decode image"))
-                        return
-                    }
-
-                    // Apply rotation based on image metadata
                     val rotatedBitmap = if (rotationDegrees != 0) {
-                        val matrix = android.graphics.Matrix().apply {
+                        val matrix = Matrix().apply {
                             postRotate(rotationDegrees.toFloat())
                         }
                         Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
@@ -447,7 +414,7 @@ private suspend fun ImageCapture.takePicture(executor: java.util.concurrent.Exec
                         bitmap
                     }
 
-                    continuation.resume(rotatedBitmap, null)
+                    continuation.resume(rotatedBitmap)
                 } catch (e: Exception) {
                     continuation.resumeWithException(e)
                 } finally {
@@ -455,7 +422,7 @@ private suspend fun ImageCapture.takePicture(executor: java.util.concurrent.Exec
                 }
             }
 
-            override fun onError(exception: androidx.camera.core.ImageCaptureException) {
+            override fun onError(exception: ImageCaptureException) {
                 continuation.resumeWithException(exception)
             }
         })

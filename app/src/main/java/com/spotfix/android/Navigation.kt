@@ -1,13 +1,10 @@
 package com.spotfix.android
 
-import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import com.spotfix.android.model.Detection
 import com.spotfix.android.ui.screen.AdviceScreen
 import com.spotfix.android.ui.screen.CameraScreen
 import com.spotfix.android.ui.screen.ResultScreen
@@ -48,8 +45,12 @@ fun SpotFixNavHost(
 
         composable(Screen.Camera.route) {
             CameraScreen(
-                onCapture = { bitmap, detections ->
-                    cameraViewModel.setCapturedData(bitmap, detections)
+                onPhotoReady = { bitmap ->
+                    cameraViewModel.setCapturedBitmap(bitmap)
+                    navController.navigate(Screen.Result.route)
+                },
+                onBrowseRepairs = {
+                    cameraViewModel.setCapturedBitmap(null)
                     navController.navigate(Screen.Result.route)
                 }
             )
@@ -59,7 +60,10 @@ fun SpotFixNavHost(
             ResultScreen(
                 viewModel = cameraViewModel,
                 onBack = { navController.popBackStack() },
-                onGetAdvice = { navController.navigate(Screen.Advice.route) }
+                onIssueSelected = { issueId ->
+                    cameraViewModel.selectIssue(issueId)
+                    navController.navigate(Screen.Advice.route)
+                }
             )
         }
 

@@ -82,7 +82,7 @@ fun SplashScreen(
 
             // Tagline
             Text(
-                text = "Spot, Scan, Fix",
+                text = "Capture, choose, repair",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Normal,
                 color = Color(0xFF546E7A),
@@ -137,7 +137,7 @@ private fun SplashScreenPreviewLight() {
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = "Spot, Scan, Fix",
+                    text = "Capture, choose, repair",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Normal,
                     color = Color(0xFF546E7A),
@@ -193,7 +193,7 @@ private fun SplashScreenPreviewDark() {
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = "Spot, Scan, Fix",
+                    text = "Capture, choose, repair",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Normal,
                     color = Color(0xFFB0BEC5),
