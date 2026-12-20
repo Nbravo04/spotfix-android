@@ -2,24 +2,30 @@ package com.spotfix.android.viewmodel
 
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
-import com.spotfix.android.model.CapturedData
-import com.spotfix.android.model.Detection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * CameraViewModel to share captured data across screens
+ * Shares the captured photo and selected repair issue across screens.
  */
 class CameraViewModel : ViewModel() {
-    private val _capturedData = MutableStateFlow<CapturedData?>(null)
-    val capturedData: StateFlow<CapturedData?> = _capturedData.asStateFlow()
+    private val _capturedBitmap = MutableStateFlow<Bitmap?>(null)
+    val capturedBitmap: StateFlow<Bitmap?> = _capturedBitmap.asStateFlow()
 
-    fun setCapturedData(bitmap: Bitmap, detections: List<Detection>) {
-        _capturedData.value = CapturedData(bitmap, detections)
+    private val _selectedIssueId = MutableStateFlow<String?>(null)
+    val selectedIssueId: StateFlow<String?> = _selectedIssueId.asStateFlow()
+
+    fun setCapturedBitmap(bitmap: Bitmap?) {
+        _capturedBitmap.value = bitmap
     }
 
-    fun clearCapturedData() {
-        _capturedData.value = null
+    fun selectIssue(issueId: String) {
+        _selectedIssueId.value = issueId
+    }
+
+    fun clearSession() {
+        _capturedBitmap.value = null
+        _selectedIssueId.value = null
     }
 }

@@ -1,8 +1,36 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties()
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+}
+
+fun signingValue(envName: String, propertyName: String): String? {
+    val fromEnv = System.getenv(envName)?.trim().orEmpty()
+    if (fromEnv.isNotEmpty()) return fromEnv
+    val fromFile = keystoreProperties.getProperty(propertyName)?.trim().orEmpty()
+    if (fromFile.isNotEmpty()) return fromFile
+    val fromFileEnvAlias = keystoreProperties.getProperty(envName)?.trim().orEmpty()
+    return fromFileEnvAlias.ifEmpty { null }
+}
+
+val releaseStoreFilePath = signingValue("SPOTFIX_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingValue("SPOTFIX_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("SPOTFIX_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("SPOTFIX_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = listOf(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword
+).all { !it.isNullOrBlank() }
 
 android {
     namespace = "com.spotfix.android"
@@ -18,6 +46,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -25,6 +64,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {
@@ -36,12 +78,6 @@ android {
     }
     buildFeatures {
         compose = true
-    }
-
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true  // Compresses .so files – fixes alignment crashes
-        }
     }
 }
 
@@ -65,12 +101,6 @@ dependencies {
 
     // Icons Extended
     implementation("androidx.compose.material:material-icons-extended:1.7.6")
-
-    // TensorFlow Lite
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
-    implementation("org.tensorflow:tensorflow-lite-metadata:0.4.4")
-    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1") // Optional GPU acceleration
 
     // CameraX
     implementation("androidx.camera:camera-camera2:1.4.0")
